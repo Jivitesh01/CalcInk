@@ -32,13 +32,39 @@ export async function recognizeMath(modelStrokes) {
     return null
   }
 
-  const input = preprocessStrokes(modelStrokes)
+  const preprocessStart = performance.now()
 
-  const result = await engine.recognize(
-    input,
-    vocab,
-    'expression'
-  )
+const input = preprocessStrokes(modelStrokes)
+
+const preprocessEnd = performance.now()
+
+const result = await engine.recognize(
+  input,
+  vocab,
+  'expression'
+)
+
+const inferenceEnd = performance.now()
+
+console.log(
+  'Preprocessing:',
+  (preprocessEnd - preprocessStart).toFixed(2),
+  'ms'
+)
+
+console.log(
+  'Model inference:',
+  (inferenceEnd - preprocessEnd).toFixed(2),
+  'ms'
+)
 
   return result
+}
+
+export async function recognizePreparedMath(input) {
+  if (!engine || !vocab) {
+    throw new Error('Recognition model is not loaded yet')
+  }
+
+  return await engine.recognize(input, vocab, 'expression')
 }

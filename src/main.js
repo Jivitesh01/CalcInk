@@ -1,10 +1,15 @@
 import './style.css'
-import { getBoundingBox } from './recognition/boundingBox.js'
 import { toModelStrokes } from './recognition/strokeAdapter.js'
 import {
-  loadRecognitionModel,
-  recognizeMath
-} from './recognition/modelLoader.js'
+  preprocessStrokes,
+  isStrokeMeaningful
+} from 'ink-on/core'
+
+import { getBoundingBox } from './recognition/boundingBox.js'
+// import { tokenize } from './math/tokenizer.js'
+// import { normalizeLatex } from './math/normalizer.js'
+// import { parse } from './math/parser.js'
+// import { evaluateMath } from './math/evaluator.js'
 
 const app = document.querySelector('#app')
 
@@ -39,6 +44,7 @@ const undoButton = document.querySelector('#undoButton')
 const redoButton = document.querySelector('#redoButton')
 const clearButton = document.querySelector('#clearButton')
 const penButton = document.querySelector('#penButton')
+const eraserButton = document.querySelector('#eraserButton')
 const pixelEraserButton = document.querySelector('#pixelEraserButton')
 const strokeWidthInput = document.querySelector('#strokeWidth')
 const recognizeButton = document.querySelector('#recognizeButton')
@@ -384,9 +390,33 @@ recognizeButton.addEventListener('click', async () => {
   recognizeButton.textContent = 'Recognizing...'
 
   try {
-    const modelStrokes = toModelStrokes(strokes)
+const start = performance.now()
 
-    const result = await recognizeMath(modelStrokes)
+const modelStrokes = toModelStrokes(strokes)
+
+const afterAdapter = performance.now()
+
+const result = await recognizeInWorker(modelStrokes)
+
+const end = performance.now()
+
+console.log(
+  'Stroke adapter:',
+  (afterAdapter - start).toFixed(2),
+  'ms'
+)
+
+console.log(
+  'Recognition including preprocessing:',
+  (end - afterAdapter).toFixed(2),
+  'ms'
+)
+
+console.log(
+  'Total time:',
+  (end - start).toFixed(2),
+  'ms'
+)
 
     if (result === null) {
       console.log('Not enough handwriting to recognize')
@@ -423,11 +453,96 @@ function finishStroke(event) {
 
   console.log('Total strokes:', strokes.length)
 }
+  
+  
+const recognitionWorker = new Worker(
+  new URL('./recognition/recognitionWorker.js', import.meta.url),
+  { type: 'module' }
+)
 
-loadRecognitionModel()
-  .then(() => {
-    console.log('CalcInk recognition model loaded successfully!')
+let workerReady = false
+let nextRecognitionId = 0
+
+const pendingRecognitions = new Map()
+
+recognitionWorker.onmessage = (event) => {
+  const { type, id, result, message } = event.data
+
+  if (type === 'MODEL_READY') {
+    workerReady = true
+    console.log('CalcInk worker model loaded successfully!')
+    return
+  }
+
+  if (type === 'MODEL_ERROR') {
+    console.error('Worker model loading failed:', message)
+    return
+  }
+
+  if (
+    type === 'RECOGNITION_RESULT' ||
+    type === 'RECOGNITION_ERROR'
+  ) {
+    const pending = pendingRecognitions.get(id)
+
+    if (!pending) return
+
+    pendingRecognitions.delete(id)
+
+    if (type === 'RECOGNITION_ERROR') {
+      pending.reject(new Error(message))
+    } else {
+      pending.resolve(result)
+    }
+  }
+}
+
+recognitionWorker.onerror = (error) => {
+  workerReady = false
+  console.error('Worker error:', error.message)
+
+  for (const pending of pendingRecognitions.values()) {
+    pending.reject(new Error('Recognition worker failed'))
+  }
+
+  pendingRecognitions.clear()
+}
+
+
+
+function recognizeInWorker(modelStrokes) {
+  if (!workerReady) {
+    return Promise.reject(
+      new Error('Recognition worker is not ready yet')
+    )
+  }
+
+  if (!isStrokeMeaningful(modelStrokes)) {
+    return Promise.resolve(null)
+  }
+
+  let input
+
+  try {
+    input = preprocessStrokes(modelStrokes)
+  } catch (error) {
+    return Promise.reject(error)
+  }
+
+  const id = ++nextRecognitionId
+
+  return new Promise((resolve, reject) => {
+    pendingRecognitions.set(id, { resolve, reject })
+
+    try {
+      recognitionWorker.postMessage({
+        type: 'RECOGNIZE',
+        id,
+        input
+      })
+    } catch (error) {
+      pendingRecognitions.delete(id)
+      reject(error)
+    }
   })
-  .catch((error) => {
-    console.error('Model loading failed:', error)
-  })
+}
