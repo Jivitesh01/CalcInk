@@ -37,3 +37,44 @@ button {
 label {
   font-size: 14px;
 }
+
+#mathResult {
+  /* Floats above the page so that showing it never moves the canvas. */
+  position: fixed;
+  top: 64px;
+  left: 18px;
+  z-index: 10;
+
+  padding: 12px 16px;
+  background: #eef8f1;
+  border: 1px solid #b7dfc3;
+  border-radius: 8px;
+}
+
+#mathResult[hidden] {
+  display: none;
+}
+
+#recognizedExpression {
+  font-size: 14px;
+  color: #555;
+  margin-bottom: 6px;
+}
+
+#calculatedAnswer {
+  font-size: 22px;
+  font-weight: 600;
+  color: #176b3a;
+}
+
+.equation-answer {
+  position: absolute;
+  color: #168052;
+  font-size: 26px;
+  font-weight: 600;
+  font-family: Arial, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  transform-origin: left center;
+  z-index: 10;
+}

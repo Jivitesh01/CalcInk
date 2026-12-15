@@ -4,12 +4,13 @@ import {
   preprocessStrokes,
   isStrokeMeaningful
 } from 'ink-on/core'
-
+import { evaluateMath } from './math/evaluator.js'
 import { getBoundingBox } from './recognition/boundingBox.js'
+import { createEquationManager } from './equations/equationManager.js'
+
 // import { tokenize } from './math/tokenizer.js'
 // import { normalizeLatex } from './math/normalizer.js'
 // import { parse } from './math/parser.js'
-// import { evaluateMath } from './math/evaluator.js'
 
 const app = document.querySelector('#app')
 
@@ -21,6 +22,7 @@ app.innerHTML = `
     <button id="penButton">Pen</button>
     <button id="eraserButton">Stroke Eraser</button>
     <button id="pixelEraserButton">Pixel Eraser</button>
+    <button id="selectMathButton">Select Math</button>
     <button id="recognizeButton">Recognize Math</button>
 
     <label>
@@ -33,6 +35,11 @@ app.innerHTML = `
         value="4"
       >
     </label>
+  </div>
+
+  <div id="mathResult" hidden>
+    <div id="recognizedExpression"></div>
+    <div id="calculatedAnswer"></div>
   </div>
 
   <canvas id="canvas"></canvas>
@@ -48,6 +55,10 @@ const eraserButton = document.querySelector('#eraserButton')
 const pixelEraserButton = document.querySelector('#pixelEraserButton')
 const strokeWidthInput = document.querySelector('#strokeWidth')
 const recognizeButton = document.querySelector('#recognizeButton')
+const selectMathButton = document.querySelector('#selectMathButton')
+const mathResult = document.querySelector('#mathResult')
+const recognizedExpression = document.querySelector('#recognizedExpression')
+const calculatedAnswer = document.querySelector('#calculatedAnswer')
 
 undoButton.addEventListener('click', undo)
 redoButton.addEventListener('click', redo)
@@ -57,16 +68,18 @@ strokeWidthInput.addEventListener('input', (event) => {
 })
 
 function clearCanvas() {
-  if (strokes.length === 0) return
+  selectionRect = null
+  selectionStart = null
+
+  if (strokes.length === 0) {
+    redrawCanvas()
+    return
+  }
 
   strokes.length = 0
   currentStroke = null
 
-  redrawCanvas()
-
-  saveHistory()
-
-  console.log('After clear:', strokes)
+  commitChange()
 }
 
 function resizeCanvas() {
@@ -97,12 +110,36 @@ function resizeCanvas() {
 
 let isDrawing = false
 let isPixelErasing = false
+let pixelEraserChanged = false
 let activePointerId = null
 let activeTool = 'pen'
 let currentStroke = null
 let strokeWidth = 4
+let selectionStart = null
+let selectionRect = null
 
 const strokes = []
+let nextStrokeId = 1
+
+// Increases on every edit, so that late manual results can be ignored.
+let notebookRevision = 0
+
+const answerElements = new Map()
+
+const equationManager = createEquationManager({
+  recognize: async (equationStrokes) => {
+    const result = await recognizeInWorker(
+      toModelStrokes(equationStrokes)
+    )
+
+    return result === null ? null : result.latex
+  },
+  evaluate: evaluateMath,
+  showAnswer,
+  hideAnswer,
+  // Never start recognition while the pen is on the page.
+  isBusy: () => activePointerId !== null
+})
 
 const history = []
 let historyIndex = -1
@@ -128,7 +165,23 @@ function restoreHistory() {
     ...structuredClone(history[historyIndex])
   )
 
+  refreshPage()
+}
+
+// Redraw the page and bring every equation's answer up to date.
+function refreshPage() {
+  notebookRevision++
+  mathResult.hidden = true
+
+  equationManager.sync(strokes)
   redrawCanvas()
+}
+
+// Equations are updated before saving, because the saved strokes
+// remember which equation they belong to.
+function commitChange() {
+  refreshPage()
+  saveHistory()
 }
 
 function redrawCanvas() {
@@ -158,6 +211,24 @@ function redrawCanvas() {
 
     ctx.stroke()
   }
+
+  if (selectionRect !== null) {
+  ctx.save()
+
+  ctx.strokeStyle = '#0d9488'
+  ctx.lineWidth = 2
+  ctx.setLineDash([6, 4])
+
+  ctx.strokeRect(
+    selectionRect.x,
+    selectionRect.y,
+    selectionRect.width,
+    selectionRect.height
+  )
+
+  ctx.restore()
+}
+
 }
 
 function undo() {
@@ -185,6 +256,23 @@ function getCanvasPoint(event) {
   }
 }
 
+function getSelectedStrokes() {
+  if (!selectionRect) return []
+
+  return strokes.filter((stroke) => {
+    const box = getBoundingBox(stroke)
+
+    if (!box) return false
+
+    return (
+      box.x >= selectionRect.x &&
+      box.y >= selectionRect.y &&
+      box.x + box.width <= selectionRect.x + selectionRect.width &&
+      box.y + box.height <= selectionRect.y + selectionRect.height
+    )
+  })
+}
+
 function eraseStroke(event) {
   const point = getCanvasPoint(event)
 
@@ -204,10 +292,7 @@ function eraseStroke(event) {
       if (distance <= eraserRadius) {
 
         strokes.splice(i, 1)
-
-        redrawCanvas()
-
-        saveHistory()
+        commitChange()
 
         return
       }
@@ -220,19 +305,26 @@ function finishPixelErasing(event) {
 
   isPixelErasing = false
 
-  saveHistory()
+  if (pixelEraserChanged) {
+    pixelEraserChanged = false
+    saveHistory()
+  }
 
   if (canvas.hasPointerCapture(event.pointerId)) {
     canvas.releasePointerCapture(event.pointerId)
   }
 }
 
+
 function erasePixels(point) {
   const eraserRadius = 15
   const updatedStrokes = []
+  let changed = false
 
   for (const stroke of strokes) {
+    const survivingSegments = []
     let remainingPoints = []
+    let wasErased = false
 
     for (const strokePoint of stroke.points) {
       const dx = strokePoint.x - point.x
@@ -241,11 +333,10 @@ function erasePixels(point) {
       const distance = Math.sqrt(dx * dx + dy * dy)
 
       if (distance <= eraserRadius + stroke.width / 2) {
+        wasErased = true
+
         if (remainingPoints.length >= 2) {
-          updatedStrokes.push({
-            points: remainingPoints,
-            width: stroke.width
-          })
+          survivingSegments.push(remainingPoints)
         }
 
         remainingPoints = []
@@ -255,18 +346,40 @@ function erasePixels(point) {
     }
 
     if (remainingPoints.length >= 2) {
+      survivingSegments.push(remainingPoints)
+    }
+
+    // The eraser did not affect this stroke.
+    // Preserve its original ID and geometry.
+    if (!wasErased) {
+      updatedStrokes.push(stroke)
+      continue
+    }
+
+    changed = true
+
+    // The original stroke was modified.
+    // Every surviving fragment gets a fresh ID.
+    for (const points of survivingSegments) {
       updatedStrokes.push({
-        points: remainingPoints,
-        width: stroke.width
+        id: nextStrokeId++,
+        points,
+        width: stroke.width,
+        equationId: stroke.equationId
       })
     }
   }
 
+  if (!changed) return
+
+  pixelEraserChanged = true
+
   strokes.length = 0
   strokes.push(...updatedStrokes)
 
-  redrawCanvas()
+  refreshPage()
 }
+
 
 function selectTool(tool) {
   activeTool = tool
@@ -274,6 +387,7 @@ function selectTool(tool) {
   penButton.disabled = tool === 'pen'
   eraserButton.disabled = tool === 'strokeEraser'
   pixelEraserButton.disabled = tool === 'pixelEraser'
+  selectMathButton.disabled = tool === 'selectMath'
 }
 
 penButton.addEventListener('click', () => {
@@ -288,6 +402,10 @@ pixelEraserButton.addEventListener('click', () => {
   selectTool('pixelEraser')
 })
 
+selectMathButton.addEventListener('click', () => {
+  selectTool('selectMath')
+})
+
 selectTool('pen')
 
 canvas.addEventListener('pointerdown', (event) => {
@@ -295,6 +413,20 @@ canvas.addEventListener('pointerdown', (event) => {
 
   activePointerId = event.pointerId
   canvas.setPointerCapture(event.pointerId)
+
+  if (activeTool === 'selectMath') {
+  selectionStart = getCanvasPoint(event)
+
+  selectionRect = {
+    x: selectionStart.x,
+    y: selectionStart.y,
+    width: 0,
+    height: 0
+  }
+
+  redrawCanvas()
+  return
+}
 
   if (activeTool === 'strokeEraser') {
     eraseStroke(event)
@@ -317,6 +449,7 @@ if (activeTool === 'pixelEraser') {
   const point = getCanvasPoint(event)
 
   currentStroke = {
+    id: nextStrokeId++,
     points: [point],
     width: strokeWidth
   }
@@ -332,6 +465,20 @@ if (activeTool === 'pixelEraser') {
 
 canvas.addEventListener('pointermove', (event) => {
   if (event.pointerId !== activePointerId) return
+
+  if (activeTool === 'selectMath' && selectionStart !== null) {
+  const point = getCanvasPoint(event)
+
+  selectionRect = {
+    x: Math.min(selectionStart.x, point.x),
+    y: Math.min(selectionStart.y, point.y),
+    width: Math.abs(point.x - selectionStart.x),
+    height: Math.abs(point.y - selectionStart.y)
+  }
+
+  redrawCanvas()
+  return
+}
 
   if (isPixelErasing) {
     erasePixels(getCanvasPoint(event))
@@ -350,6 +497,16 @@ canvas.addEventListener('pointermove', (event) => {
 
 function endPointerInteraction(event) {
   if (event.pointerId !== activePointerId) return
+
+  if (activeTool === 'selectMath') {
+  selectionStart = null
+
+  const selectedStrokes = getSelectedStrokes()
+
+  console.log('Selected strokes:', selectedStrokes.length)
+
+  redrawCanvas()
+}
 
   if (isPixelErasing) {
     finishPixelErasing(event)
@@ -371,6 +528,10 @@ canvas.addEventListener('pointercancel', endPointerInteraction)
 canvas.addEventListener('lostpointercapture', (event) => {
   if (event.pointerId !== activePointerId) return
 
+  if (activeTool === 'selectMath') {
+  selectionStart = null
+}
+
   if (isPixelErasing) {
     finishPixelErasing(event)
   } else if (isDrawing) {
@@ -391,8 +552,16 @@ recognizeButton.addEventListener('click', async () => {
 
   try {
 const start = performance.now()
+const requestRevision = notebookRevision
 
-const modelStrokes = toModelStrokes(strokes)
+const selectedStrokes = getSelectedStrokes()
+
+if (selectedStrokes.length === 0) {
+  console.log('Please select an equation first')
+  return
+}
+
+const modelStrokes = toModelStrokes(selectedStrokes)
 
 const afterAdapter = performance.now()
 
@@ -418,6 +587,11 @@ console.log(
   'ms'
 )
 
+    if (requestRevision !== notebookRevision) {
+      console.log('Ignoring result: the page has changed')
+      return
+    }
+
     if (result === null) {
       console.log('Not enough handwriting to recognize')
       return
@@ -425,6 +599,23 @@ console.log(
 
     console.log('Recognized LaTeX:', result.latex)
     console.log('Inference time:', result.totalMs, 'ms')
+    try {
+  const answer = evaluateMath(result.latex)
+
+  console.log('Calculated Answer:', answer)
+
+  recognizedExpression.textContent = `Recognized: ${result.latex}`
+  calculatedAnswer.textContent = `Answer: ${answer}`
+
+  mathResult.hidden = false
+} catch (error) {
+  console.log(
+    'Could not calculate expression:',
+    error.message
+  )
+
+  mathResult.hidden = true
+}
 
   } catch (error) {
     console.error('Recognition failed:', error)
@@ -442,7 +633,7 @@ function finishStroke(event) {
 
   if (currentStroke && currentStroke.points.length > 0) {
     strokes.push(currentStroke)
-    saveHistory()
+    commitChange()
   }
 
   currentStroke = null
@@ -450,8 +641,6 @@ function finishStroke(event) {
   if (canvas.hasPointerCapture(event.pointerId)) {
     canvas.releasePointerCapture(event.pointerId)
   }
-
-  console.log('Total strokes:', strokes.length)
 }
   
   
@@ -460,7 +649,7 @@ const recognitionWorker = new Worker(
   { type: 'module' }
 )
 
-let workerReady = false
+let workerFailed = false
 let nextRecognitionId = 0
 
 const pendingRecognitions = new Map()
@@ -469,7 +658,6 @@ recognitionWorker.onmessage = (event) => {
   const { type, id, result, message } = event.data
 
   if (type === 'MODEL_READY') {
-    workerReady = true
     console.log('CalcInk worker model loaded successfully!')
     return
   }
@@ -498,7 +686,7 @@ recognitionWorker.onmessage = (event) => {
 }
 
 recognitionWorker.onerror = (error) => {
-  workerReady = false
+  workerFailed = true
   console.error('Worker error:', error.message)
 
   for (const pending of pendingRecognitions.values()) {
@@ -511,9 +699,10 @@ recognitionWorker.onerror = (error) => {
 
 
 function recognizeInWorker(modelStrokes) {
-  if (!workerReady) {
+  // Requests sent while the model is loading wait inside the worker.
+  if (workerFailed) {
     return Promise.reject(
-      new Error('Recognition worker is not ready yet')
+      new Error('Recognition worker failed')
     )
   }
 
@@ -545,4 +734,47 @@ function recognizeInWorker(modelStrokes) {
       reject(error)
     }
   })
+}
+
+function hideAnswer(equationId) {
+  answerElements.get(equationId)?.remove()
+  answerElements.delete(equationId)
+}
+
+// Each equation owns at most one answer element.
+function showAnswer({ id, answer, equals: equalsInfo }) {
+  const canvasRect = canvas.getBoundingClientRect()
+
+  // Determine the writing direction.
+  const ux = Math.cos(equalsInfo.angle)
+  const uy = Math.sin(equalsInfo.angle)
+
+  // Position the answer beyond the right edge of =.
+  const gap = 12
+  const distance = equalsInfo.width / 2 + gap
+
+  const x = equalsInfo.center.x + ux * distance
+  const y = equalsInfo.center.y + uy * distance
+
+  let answerElement = answerElements.get(id)
+
+  if (!answerElement) {
+    answerElement = document.createElement('span')
+    answerElement.className = 'equation-answer'
+    answerElement.dataset.equationId = id
+
+    answerElements.set(id, answerElement)
+    document.body.appendChild(answerElement)
+  }
+
+  answerElement.textContent = String(answer)
+
+  answerElement.style.left =
+    `${canvasRect.left + window.scrollX + x}px`
+
+  answerElement.style.top =
+    `${canvasRect.top + window.scrollY + y}px`
+
+  answerElement.style.transform =
+    `translateY(-50%) rotate(${equalsInfo.angle}rad)`
 }

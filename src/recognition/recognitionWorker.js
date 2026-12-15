@@ -19,9 +19,7 @@ async function initializeModel() {
   }
 }
 
-self.onmessage = async (event) => {
-  const { type, id, input } = event.data
-
+async function handleRequest({ type, id, input }) {
   if (type !== 'RECOGNIZE') return
 
   try {
@@ -50,4 +48,9 @@ self.onmessage = async (event) => {
   }
 }
 
-initializeModel()
+// Load the model first, then handle requests strictly one at a time.
+let queue = initializeModel()
+
+self.onmessage = (event) => {
+  queue = queue.then(() => handleRequest(event.data))
+}
