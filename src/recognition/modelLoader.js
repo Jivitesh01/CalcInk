@@ -1,9 +1,9 @@
 import {
-  InferenceEngine,
   loadVocab,
   preprocessStrokes,
   isStrokeMeaningful
 } from 'ink-on/core'
+import { CalculatorEngine } from './calculatorEngine.js'
 
 let engine = null
 let vocab = null
@@ -11,12 +11,11 @@ let vocab = null
 export async function loadRecognitionModel() {
   vocab = await loadVocab('/models/comer/vocab.json')
 
-  engine = new InferenceEngine({
+  engine = new CalculatorEngine({
     encoderUrl: '/models/comer/encoder_int8.onnx',
     decoderUrl: '/models/comer/decoder_int8.onnx',
-    beamWidth: 1,
     executionProvider: 'wasm'
-  })
+  }, vocab)
 
   await engine.init()
 

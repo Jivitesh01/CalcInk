@@ -65,3 +65,16 @@ test('does not depend on the order in which strokes were drawn', () => {
     ['2+3', '4+5']
   )
 })
+
+test('does not mistake a digit drawn with three lines for an equals sign', () => {
+  const line = (id, ...points) => ({
+    id, width: 4, char: '7', points: points.map(([x, y]) => ({ x, y }))
+  })
+
+  assert.deepEqual(texts([
+    ...write('2+', 0, 0),
+    line(-1, [108, 0], [140, 0]),
+    line(-2, [140, 0], [125, 35], [118, 70]),
+    line(-3, [110, 28], [138, 28])
+  ]), [])
+})

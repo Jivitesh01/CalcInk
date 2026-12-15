@@ -69,12 +69,18 @@ label {
 
 .equation-answer {
   position: absolute;
-  color: #168052;
-  font-size: 26px;
-  font-weight: 600;
-  font-family: Arial, sans-serif;
+  line-height: 1.2;
   white-space: nowrap;
+}
+
+/* Covers the canvas exactly, without catching the pen. */
+#answers {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
-  transform-origin: left center;
-  z-index: 10;
+
+  color: #168052;
+  font-family: Arial, sans-serif;
+  font-weight: 600;
 }

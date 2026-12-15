@@ -4,9 +4,13 @@ import {
   preprocessStrokes,
   isStrokeMeaningful
 } from 'ink-on/core'
+import { recognizeExpression } from './recognition/expressionRecognizer.js'
 import { evaluateMath } from './math/evaluator.js'
 import { getBoundingBox } from './recognition/boundingBox.js'
+import { groupEquations } from './recognition/equationGrouper.js'
 import { createEquationManager } from './equations/equationManager.js'
+import { createAnswerView } from './equations/answerView.js'
+import { formatAnswer } from './equations/formatAnswer.js'
 
 // import { tokenize } from './math/tokenizer.js'
 // import { normalizeLatex } from './math/normalizer.js'
@@ -43,9 +47,11 @@ app.innerHTML = `
   </div>
 
   <canvas id="canvas"></canvas>
+  <div id="answers"></div>
 `
 
 const canvas = document.querySelector('#canvas')
+const controls = document.querySelector('#controls')
 const ctx = canvas.getContext('2d')
 const undoButton = document.querySelector('#undoButton')
 const redoButton = document.querySelector('#redoButton')
@@ -124,19 +130,14 @@ let nextStrokeId = 1
 // Increases on every edit, so that late manual results can be ignored.
 let notebookRevision = 0
 
-const answerElements = new Map()
+const answerView = createAnswerView(
+  document.querySelector('#answers')
+)
 
 const equationManager = createEquationManager({
-  recognize: async (equationStrokes) => {
-    const result = await recognizeInWorker(
-      toModelStrokes(equationStrokes)
-    )
-
-    return result === null ? null : result.latex
-  },
+  recognize: readExpression,
   evaluate: evaluateMath,
-  showAnswer,
-  hideAnswer,
+  onChange: renderAnswers,
   // Never start recognition while the pen is on the page.
   isBusy: () => activePointerId !== null
 })
@@ -146,7 +147,10 @@ let historyIndex = -1
 saveHistory()
 resizeCanvas()
 
-window.addEventListener('resize', resizeCanvas)
+window.addEventListener('resize', () => {
+  resizeCanvas()
+  renderAnswers()
+})
 
 function saveHistory() {
   const snapshot = structuredClone(strokes)
@@ -202,6 +206,10 @@ function redrawCanvas() {
     const firstPoint = stroke.points[0]
 
     ctx.moveTo(firstPoint.x, firstPoint.y)
+
+    // Makes a quick tap, which has only one point, visible as a dot.
+    // Browsers do not draw lines of exactly zero length.
+    ctx.lineTo(firstPoint.x + 0.01, firstPoint.y)
 
     for (let i = 1; i < stroke.points.length; i++) {
       const point = stroke.points[i]
@@ -458,8 +466,11 @@ if (activeTool === 'pixelEraser') {
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
 
+  // Draw a dot at once, so that a quick tap is visible.
   ctx.beginPath()
   ctx.moveTo(point.x, point.y)
+  ctx.lineTo(point.x + 0.01, point.y)
+  ctx.stroke()
 })
 
 
@@ -561,29 +572,13 @@ if (selectedStrokes.length === 0) {
   return
 }
 
-const modelStrokes = toModelStrokes(selectedStrokes)
-
-const afterAdapter = performance.now()
-
-const result = await recognizeInWorker(modelStrokes)
-
-const end = performance.now()
+// The equals sign itself is not part of the expression.
+const [equation] = groupEquations(selectedStrokes)
+const latex = await readExpression(equation?.strokes ?? selectedStrokes)
 
 console.log(
-  'Stroke adapter:',
-  (afterAdapter - start).toFixed(2),
-  'ms'
-)
-
-console.log(
-  'Recognition including preprocessing:',
-  (end - afterAdapter).toFixed(2),
-  'ms'
-)
-
-console.log(
-  'Total time:',
-  (end - start).toFixed(2),
+  'Recognition time:',
+  (performance.now() - start).toFixed(2),
   'ms'
 )
 
@@ -592,20 +587,19 @@ console.log(
       return
     }
 
-    if (result === null) {
+    if (latex === null) {
       console.log('Not enough handwriting to recognize')
       return
     }
 
-    console.log('Recognized LaTeX:', result.latex)
-    console.log('Inference time:', result.totalMs, 'ms')
+    console.log('Recognized LaTeX:', latex)
     try {
-  const answer = evaluateMath(result.latex)
+  const answer = evaluateMath(latex)
 
   console.log('Calculated Answer:', answer)
 
-  recognizedExpression.textContent = `Recognized: ${result.latex}`
-  calculatedAnswer.textContent = `Answer: ${answer}`
+  recognizedExpression.textContent = `Recognized: ${latex}`
+  calculatedAnswer.textContent = `Answer: ${formatAnswer(answer)}`
 
   mathResult.hidden = false
 } catch (error) {
@@ -698,16 +692,28 @@ recognitionWorker.onerror = (error) => {
 
 
 
+// Returns LaTeX, or null if there is too little handwriting to read.
+async function readExpression(expressionStrokes) {
+  if (!isStrokeMeaningful(expressionStrokes)) return null
+
+  return recognizeExpression(
+    expressionStrokes,
+    async (part, lineHeight) => {
+      const { latex } = await recognizeInWorker(
+        toModelStrokes(part, lineHeight)
+      )
+
+      return latex
+    }
+  )
+}
+
 function recognizeInWorker(modelStrokes) {
   // Requests sent while the model is loading wait inside the worker.
   if (workerFailed) {
     return Promise.reject(
       new Error('Recognition worker failed')
     )
-  }
-
-  if (!isStrokeMeaningful(modelStrokes)) {
-    return Promise.resolve(null)
   }
 
   let input
@@ -736,45 +742,11 @@ function recognizeInWorker(modelStrokes) {
   })
 }
 
-function hideAnswer(equationId) {
-  answerElements.get(equationId)?.remove()
-  answerElements.delete(equationId)
-}
-
-// Each equation owns at most one answer element.
-function showAnswer({ id, answer, equals: equalsInfo }) {
-  const canvasRect = canvas.getBoundingClientRect()
-
-  // Determine the writing direction.
-  const ux = Math.cos(equalsInfo.angle)
-  const uy = Math.sin(equalsInfo.angle)
-
-  // Position the answer beyond the right edge of =.
-  const gap = 12
-  const distance = equalsInfo.width / 2 + gap
-
-  const x = equalsInfo.center.x + ux * distance
-  const y = equalsInfo.center.y + uy * distance
-
-  let answerElement = answerElements.get(id)
-
-  if (!answerElement) {
-    answerElement = document.createElement('span')
-    answerElement.className = 'equation-answer'
-    answerElement.dataset.equationId = id
-
-    answerElements.set(id, answerElement)
-    document.body.appendChild(answerElement)
-  }
-
-  answerElement.textContent = String(answer)
-
-  answerElement.style.left =
-    `${canvasRect.left + window.scrollX + x}px`
-
-  answerElement.style.top =
-    `${canvasRect.top + window.scrollY + y}px`
-
-  answerElement.style.transform =
-    `translateY(-50%) rotate(${equalsInfo.angle}rad)`
+// Place all answers again. Runs after every edit, result and window resize.
+function renderAnswers() {
+  answerView.render({
+    equations: equationManager.getEquations(),
+    strokes,
+    blocked: [controls.getBoundingClientRect()]
+  })
 }

@@ -1,5 +1,5 @@
 import { detectEqualsSign } from './equalsDetector.js'
-import { getBoundingBox } from './boundingBox.js'
+import { getBoundingBox, strokeTouchesBox } from './boundingBox.js'
 
 // Horizontal-only writing: allow up to 20 degrees of tilt.
 const MAX_TILT = Math.PI / 9
@@ -24,6 +24,29 @@ function measure(stroke) {
   }
 }
 
+// Nothing may run between the two bars. This tells an equals sign apart from
+// a digit drawn with separate lines, such as a crossed 7.
+function isCrossed({ center, width, separation }, pair, strokes) {
+  const gap = {
+    x: center.x - width * 0.3,
+    y: center.y - separation * 0.3,
+    width: width * 0.6,
+    height: separation * 0.6
+  }
+
+  return strokes.some((stroke) => {
+    if (pair.includes(stroke)) return false
+
+    const box = getBoundingBox(stroke)
+
+    return (
+      box !== null &&
+      box.height > separation &&
+      strokeTouchesBox(stroke, gap)
+    )
+  })
+}
+
 // Find every equals sign on the page. A stroke can belong to only one sign,
 // so when several pairs are possible the best matching pair wins.
 function findEqualsSigns(strokes) {
@@ -36,6 +59,9 @@ function findEqualsSigns(strokes) {
       if (!info || Math.abs(info.angle) > MAX_TILT) continue
 
       const pair = [strokes[i], strokes[j]]
+
+      if (isCrossed(info, pair, strokes)) continue
+
       const tag = pair[0].equationId
 
       candidates.push({
@@ -43,10 +69,7 @@ function findEqualsSigns(strokes) {
         pair,
         // Set when both bars already belong to the same equation.
         knownId: tag && tag === pair[1].equationId ? tag : null,
-        offset: Math.abs(
-          (pair[0].points[0].x + pair[0].points.at(-1).x) -
-          (pair[1].points[0].x + pair[1].points.at(-1).x)
-        ) / info.width
+        offset: info.offset
       })
     }
   }

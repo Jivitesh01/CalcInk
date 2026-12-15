@@ -11,7 +11,7 @@ const flush = async () => {
 }
 
 function setup(options = {}) {
-  const shown = new Map()
+  let shown = []
   const calls = []
 
   const manager = createEquationManager({
@@ -20,13 +20,16 @@ function setup(options = {}) {
       return read(strokes)
     },
     evaluate: evaluateMath,
-    showAnswer: ({ id, answer }) => shown.set(id, answer),
-    hideAnswer: (id) => shown.delete(id),
+    onChange: () => {
+      shown = manager.getEquations()
+        .filter((equation) => equation.status === 'answered')
+        .map((equation) => equation.answer)
+    },
     editDelay: 0,
     ...options
   })
 
-  return { manager, calls, shown, answers: () => [...shown.values()].sort() }
+  return { manager, calls, answers: () => [...shown].sort() }
 }
 
 test('creates a complete record for each equation', async () => {

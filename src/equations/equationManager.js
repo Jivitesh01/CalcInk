@@ -17,12 +17,13 @@ const BUSY_RETRY_DELAY = 50
  * Finished strokes never change (an edit creates new stroke IDs), so a result
  * is always valid for its key. Results are cached by key, which lets Undo/Redo
  * restore answers instantly and makes late worker results harmless.
+ *
+ * `onChange` is called whenever the records may have changed.
  */
 export function createEquationManager({
   recognize,
   evaluate,
-  showAnswer,
-  hideAnswer,
+  onChange,
   isBusy = () => false,
   editDelay = 350
 }) {
@@ -53,9 +54,9 @@ export function createEquationManager({
       if (currentIds.has(id)) continue
 
       records.delete(id)
-      hideAnswer(id)
     }
 
+    onChange()
     processNext()
   }
 
@@ -70,7 +71,6 @@ export function createEquationManager({
     if (previous?.key === key) {
       // Same expression; the equals sign itself may have been trimmed.
       Object.assign(previous, { strokes, equalsStrokes, equals })
-      if (previous.status === 'answered') showAnswer(previous)
       return
     }
 
@@ -88,16 +88,8 @@ export function createEquationManager({
       readyAt: Date.now() + (previous ? editDelay : 0)
     }
 
-    records.set(id, record)
-    hideAnswer(id)
-
-    if (results.has(key)) applyResult(record, results.get(key))
-  }
-
-  function applyResult(record, result) {
-    Object.assign(record, result)
-
-    if (record.status === 'answered') showAnswer(record)
+    // A cached result makes the record complete immediately.
+    records.set(id, Object.assign(record, results.get(key)))
   }
 
   function saveResult(key, result) {
@@ -154,9 +146,11 @@ export function createEquationManager({
     // that still contain exactly the strokes that were recognized.
     for (const record of records.values()) {
       if (record.key === key && record.status === 'pending') {
-        applyResult(record, result)
+        Object.assign(record, result)
       }
     }
+
+    onChange()
   }
 
   function calculate(latex) {

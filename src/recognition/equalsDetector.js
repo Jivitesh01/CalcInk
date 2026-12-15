@@ -1,41 +1,62 @@
 
+const MIN_LENGTH = 8
+const MAX_LENGTH = 200
+
+// Limits for a pair of bars, chosen from measurements of real handwriting.
+// Distances are relative to the average length of the two bars.
+const MIN_LENGTH_RATIO = 0.5
+const MAX_SHIFT = 0.4
+const MIN_SEPARATION = 0.08
+const MAX_SEPARATION = 1
+
+// Describe a stroke as a straight line, or return null if it is not one.
+// Its overall shape is measured rather than the path of the pen, so a line
+// that doubles back on itself still counts.
 function getLineInfo(stroke) {
   const points = stroke.points
 
   if (points.length < 2) return null
 
-  const first = points[0]
-  const last = points[points.length - 1]
+  const meanX = points.reduce((sum, p) => sum + p.x, 0) / points.length
+  const meanY = points.reduce((sum, p) => sum + p.y, 0) / points.length
 
-  const dx = last.x - first.x
-  const dy = last.y - first.y
-  const length = Math.hypot(dx, dy)
+  let xx = 0
+  let yy = 0
+  let xy = 0
 
-
-if (length < 8 || length > 90) {
-  return null
-}
-
-
-  let pathLength = 0
-
-  for (let i = 1; i < points.length; i++) {
-    pathLength += Math.hypot(
-      points[i].x - points[i - 1].x,
-      points[i].y - points[i - 1].y
-    )
+  for (const { x, y } of points) {
+    xx += (x - meanX) ** 2
+    yy += (y - meanY) ** 2
+    xy += (x - meanX) * (y - meanY)
   }
 
-  if (pathLength > length * 1.25) return null
+  // Direction in which the points are spread out the most.
+  const angle = Math.atan2(2 * xy, xx - yy) / 2
+  const ux = Math.cos(angle)
+  const uy = Math.sin(angle)
+
+  const along = points.map(({ x, y }) => x * ux + y * uy)
+  const across = points.map(({ x, y }) => y * ux - x * uy)
+
+  const start = Math.min(...along)
+  const top = Math.min(...across)
+  const length = Math.max(...along) - start
+  const thickness = Math.max(...across) - top
+
+  if (length < MIN_LENGTH || length > MAX_LENGTH) return null
+  if (thickness > length * 0.25) return null
+
+  const middleAlong = start + length / 2
+  const middleAcross = top + thickness / 2
 
   return {
     center: {
-      x: (first.x + last.x) / 2,
-      y: (first.y + last.y) / 2
+      x: middleAlong * ux - middleAcross * uy,
+      y: middleAlong * uy + middleAcross * ux
     },
     length,
-    ux: dx / length,
-    uy: dy / length
+    ux,
+    uy
   }
 }
 
@@ -55,7 +76,7 @@ export function detectEqualsSign(strokeA, strokeB) {
     Math.min(a.length, b.length) /
     Math.max(a.length, b.length)
 
-  if (lengthRatio < 0.65) return null
+  if (lengthRatio < MIN_LENGTH_RATIO) return null
 
   // Use one consistent direction for both strokes.
   let ux = a.ux
@@ -78,11 +99,11 @@ export function detectEqualsSign(strokeA, strokeB) {
 
   const averageLength = (a.length + b.length) / 2
 
-  if (along > averageLength * 0.3) return null
+  if (along > averageLength * MAX_SHIFT) return null
 
   if (
-    separation < averageLength * 0.08 ||
-    separation > averageLength * 0.65
+    separation < averageLength * MIN_SEPARATION ||
+    separation > averageLength * MAX_SEPARATION
   ) {
     return null
   }
@@ -97,6 +118,8 @@ export function detectEqualsSign(strokeA, strokeB) {
     center,
     angle: Math.atan2(uy, ux),
     width: averageLength,
-    separation
+    separation,
+    // How far the bars are shifted sideways; 0 is perfectly aligned.
+    offset: along / averageLength
   }
 }
